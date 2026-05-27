@@ -1,0 +1,105 @@
+{
+  "info": {
+    "name": "DevOps Challenge",
+    "description": "Coleccion simple para validar los endpoints Dev y Prod del challenge.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "apiKey",
+      "value": "2f5ae96c-b558-4c7b-a590-a501ae1c3f6c"
+    },
+    {
+      "key": "devJwt",
+      "value": "PEGAR_JWT_DEV_UNICO_AQUI"
+    },
+    {
+      "key": "prodJwt",
+      "value": "PEGAR_JWT_PROD_UNICO_AQUI"
+    }
+  ],
+  "item": [
+    {
+      "name": "Dev - POST /DevOps",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "X-Parse-REST-API-Key",
+            "value": "{{apiKey}}"
+          },
+          {
+            "key": "X-JWT-KWY",
+            "value": "{{devJwt}}"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{ \"message\": \"This is a test\", \"to\": \"Juan Perez\", \"from\": \"Rita Asturia\", \"timeToLifeSec\": 45 }",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "https://dev-api.codemeshdynamics.me/DevOps",
+          "protocol": "https",
+          "host": [
+            "dev-api",
+            "codemeshdynamics",
+            "me"
+          ],
+          "path": [
+            "DevOps"
+          ]
+        }
+      }
+    },
+    {
+      "name": "Prod - POST /DevOps",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "X-Parse-REST-API-Key",
+            "value": "{{apiKey}}"
+          },
+          {
+            "key": "X-JWT-KWY",
+            "value": "{{prodJwt}}"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{ \"message\": \"This is a test\", \"to\": \"Juan Perez\", \"from\": \"Rita Asturia\", \"timeToLifeSec\": 45 }",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "https://api.codemeshdynamics.me/DevOps",
+          "protocol": "https",
+          "host": [
+            "api",
+            "codemeshdynamics",
+            "me"
+          ],
+          "path": [
+            "DevOps"
+          ]
+        }
+      }
+    }
+  ]
+}

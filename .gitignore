@@ -1,0 +1,17 @@
+# Archivos privados de entrega
+tokens-privados.md
+*.local.md
+
+# Secretos y estado
+*.tfstate
+*.tfstate.*
+*.tfvars
+.terraform/
+**/.terraform/
+
+# Build output
+bin/
+obj/
+.vs/
+artifacts/
+TestResults/

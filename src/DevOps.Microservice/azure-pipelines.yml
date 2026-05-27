@@ -1,0 +1,171 @@
+trigger:
+  branches:
+    include:
+    - master
+  tags:
+    include:
+    - v*
+
+pr:
+  branches:
+    include:
+    - master
+
+parameters:
+- name: deployEnvironment
+  displayName: Manual deployment environment
+  type: string
+  default: none
+  values:
+  - none
+  - dev
+  - prod
+- name: releaseTag
+  displayName: Existing image tag to deploy
+  type: string
+  default: auto
+- name: buildContainer
+  displayName: Build and push container image
+  type: boolean
+  default: true
+
+resources:
+  repositories:
+  - repository: pipelineTemplates
+    type: git
+    name: devops-pipeline-templates
+    ref: refs/heads/main
+  - repository: terraformInfra
+    type: git
+    name: devops-terraform-k3s
+    ref: refs/heads/main
+
+variables:
+- template: templates/variable-groups.yml@pipelineTemplates
+  parameters:
+    sharedGroup: devops-microservice-shared
+- name: buildConfiguration
+  value: Release
+- name: poolName
+  value: Default
+- name: dotnetVersion
+  value: 10.0.x
+- name: solution
+  value: DevOps.Microservice.slnx
+- name: testProject
+  value: test/DevOps.Microservice.Test/DevOps.Microservice.Test.csproj
+- name: dockerfile
+  value: src/DevOps.Microservice.Api/Dockerfile
+- name: buildContext
+  value: .
+- name: imageRepository
+  value: devops-microservice
+- name: imageTag
+  value: $(Build.BuildId)
+- name: deployImageTag
+  ${{ if eq(parameters.releaseTag, 'auto') }}:
+    value: $(Build.BuildId)
+  ${{ if ne(parameters.releaseTag, 'auto') }}:
+    value: ${{ parameters.releaseTag }}
+- name: terraformWorkingDirectory
+  value: $(Pipeline.Workspace)/s/terraformInfra/modules/k3s-app
+
+stages:
+- stage: ci
+  displayName: CI
+  jobs:
+  - template: templates/dotnet-ci.yml@pipelineTemplates
+    parameters:
+      solution: $(solution)
+      buildConfiguration: $(buildConfiguration)
+      dotnetVersion: $(dotnetVersion)
+      poolName: $(poolName)
+      testProject: $(testProject)
+      installDotnetSdk: false
+      sonarEnabled: true
+      sonarServiceConnection: sonarqube
+      sonarOrganization: $(sonarOrganization)
+      sonarProjectKey: $(sonarProjectKey)
+      sonarProjectName: $(sonarProjectName)
+
+- stage: container
+  displayName: Build and push container
+  dependsOn: ci
+  condition: and(succeeded(), ne(variables['Build.Reason'], 'PullRequest'), eq('${{ parameters.buildContainer }}', 'true'))
+  jobs:
+  - template: templates/docker-build-push.yml@pipelineTemplates
+    parameters:
+      dockerfile: $(dockerfile)
+      buildContext: $(buildContext)
+      repository: $(imageRepository)
+      containerRegistryServiceConnection: $(containerRegistryServiceConnection)
+      poolName: $(poolName)
+      imageTags: |
+        $(imageTag)
+        latest
+
+- stage: deploy_dev
+  displayName: Deploy dev
+  dependsOn:
+  - ci
+  - container
+  condition: and(not(failed()), not(canceled()), eq(variables['Build.Reason'], 'Manual'), eq('${{ parameters.deployEnvironment }}', 'dev'))
+  variables:
+  - template: templates/variable-groups.yml@pipelineTemplates
+    parameters:
+      environmentGroup: devops-microservice-dev
+  jobs:
+  - template: templates/terraform-k3s-deploy.yml@pipelineTemplates
+    parameters:
+      environmentName: dev
+      terraformRepository: terraformInfra
+      terraformWorkingDirectory: $(terraformWorkingDirectory)
+      azureSubscription: $(azureSubscription)
+      keyVaultName: $(keyVaultName)
+      secretPrefix: devops-dev
+      terraformBackendEnabled: true
+      terraformBackendResourceGroup: $(terraformStateResourceGroup)
+      terraformBackendStorageAccount: $(terraformStateStorageAccount)
+      terraformBackendContainer: $(terraformStateContainer)
+      terraformBackendKey: dev/devops-microservice.tfstate
+      image: $(containerRegistryLoginServer)/$(imageRepository):$(deployImageTag)
+      containerRegistryServer: $(containerRegistryLoginServer)
+      hostName: $(hostName)
+      namespace: $(namespace)
+      poolName: $(poolName)
+      replicas: $(replicas)
+      minReplicas: $(minReplicas)
+      maxReplicas: $(maxReplicas)
+
+- stage: deploy_prod
+  displayName: Deploy prod
+  dependsOn:
+  - ci
+  - container
+  condition: and(not(failed()), not(canceled()), or(eq(variables['Build.SourceBranch'], 'refs/heads/master'), startsWith(variables['Build.SourceBranch'], 'refs/tags/v'), and(eq(variables['Build.Reason'], 'Manual'), eq('${{ parameters.deployEnvironment }}', 'prod'))))
+  variables:
+  - template: templates/variable-groups.yml@pipelineTemplates
+    parameters:
+      environmentGroup: devops-microservice-prod
+  jobs:
+  - template: templates/terraform-k3s-deploy.yml@pipelineTemplates
+    parameters:
+      environmentName: prod
+      terraformRepository: terraformInfra
+      terraformWorkingDirectory: $(terraformWorkingDirectory)
+      azureSubscription: $(azureSubscription)
+      keyVaultName: $(keyVaultName)
+      secretPrefix: devops-prod
+      terraformBackendEnabled: true
+      terraformBackendResourceGroup: $(terraformStateResourceGroup)
+      terraformBackendStorageAccount: $(terraformStateStorageAccount)
+      terraformBackendContainer: $(terraformStateContainer)
+      terraformBackendKey: prod/devops-microservice.tfstate
+      image: $(containerRegistryLoginServer)/$(imageRepository):$(deployImageTag)
+      containerRegistryServer: $(containerRegistryLoginServer)
+      hostName: $(hostName)
+      namespace: $(namespace)
+      poolName: $(poolName)
+      replicas: $(replicas)
+      minReplicas: $(minReplicas)
+      maxReplicas: $(maxReplicas)

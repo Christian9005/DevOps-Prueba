@@ -1,0 +1,207 @@
+parameters:
+  environmentName: ''
+  terraformWorkingDirectory: ''
+  azureSubscription: ''
+  keyVaultName: ''
+  secretPrefix: ''
+  image: ''
+  containerRegistryServer: ''
+  hostName: ''
+  namespace: ''
+  poolName: ''
+  terraformRepository: ''
+  replicas: 2
+  minReplicas: 2
+  maxReplicas: 5
+  terraformExecutable: 'terraform'
+  terraformBackendEnabled: false
+  terraformBackendResourceGroup: ''
+  terraformBackendStorageAccount: ''
+  terraformBackendContainer: ''
+  terraformBackendKey: ''
+
+jobs:
+- deployment: deploy_${{ parameters.environmentName }}
+  displayName: Deploy ${{ parameters.environmentName }} to K3s with Terraform
+  environment: ${{ parameters.environmentName }}
+  pool:
+    name: ${{ parameters.poolName }}
+  strategy:
+    runOnce:
+      deploy:
+        steps:
+        - checkout: self
+        - ${{ if ne(parameters.terraformRepository, '') }}:
+          - checkout: ${{ parameters.terraformRepository }}
+            path: s/${{ parameters.terraformRepository }}
+
+        - task: AzureKeyVault@2
+          displayName: Read ${{ parameters.environmentName }} secrets from Azure Key Vault
+          inputs:
+            azureSubscription: ${{ parameters.azureSubscription }}
+            KeyVaultName: ${{ parameters.keyVaultName }}
+            SecretsFilter: '${{ parameters.secretPrefix }}-api-key,${{ parameters.secretPrefix }}-jwt-secret,${{ parameters.secretPrefix }}-kubeconfig-base64,${{ parameters.secretPrefix }}-acr-username,${{ parameters.secretPrefix }}-acr-password,${{ parameters.secretPrefix }}-tfstate-access-key'
+            RunAsPreJob: false
+
+        - powershell: |
+            $kubeconfigPath = Join-Path "$(Agent.TempDirectory)" "kubeconfig-${{ parameters.environmentName }}"
+            $kubeconfigBase64 = $env:KUBECONFIG_BASE64
+
+            if ([string]::IsNullOrWhiteSpace($kubeconfigBase64)) {
+              throw "Kubeconfig secret '${{ parameters.secretPrefix }}-kubeconfig-base64' is empty or was not loaded from Key Vault."
+            }
+
+            if ($kubeconfigBase64.StartsWith('$(')) {
+              throw "Kubeconfig secret '${{ parameters.secretPrefix }}-kubeconfig-base64' was not resolved. Check the Azure Key Vault secret name and the variable group values."
+            }
+
+            try {
+              [IO.File]::WriteAllBytes($kubeconfigPath, [Convert]::FromBase64String($kubeconfigBase64.Trim()))
+            }
+            catch {
+              throw "Kubeconfig secret '${{ parameters.secretPrefix }}-kubeconfig-base64' is not valid base64. Store the kubeconfig as a base64-encoded value in Azure Key Vault."
+            }
+
+            Write-Host "##vso[task.setvariable variable=KUBE_CONFIG_PATH;issecret=true]$kubeconfigPath"
+          displayName: Prepare kubeconfig
+          env:
+            KUBECONFIG_BASE64: $(${{ parameters.secretPrefix }}-kubeconfig-base64)
+
+        - powershell: |
+            $configuredTerraform = '${{ parameters.terraformExecutable }}'
+            $terraformCommand = Get-Command $configuredTerraform -ErrorAction SilentlyContinue
+
+            if ($terraformCommand) {
+              $terraformPath = $terraformCommand.Source
+            }
+            elseif (Test-Path $configuredTerraform) {
+              $terraformPath = (Resolve-Path $configuredTerraform).Path
+            }
+            else {
+              $commonTerraformPaths = @(
+                "$env:ProgramFiles\Terraform\terraform.exe",
+                "${env:ProgramFiles(x86)}\Terraform\terraform.exe",
+                "C:\terraform\terraform.exe",
+                "$env:USERPROFILE\AppData\Local\Microsoft\WinGet\Links\terraform.exe"
+              )
+
+              $terraformPath = $commonTerraformPaths | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+
+              if (-not $terraformPath) {
+                $wingetPackageRoots = @(
+                  "$env:LOCALAPPDATA\Microsoft\WinGet\Packages"
+                )
+
+                $systemDrive = if ($env:HOMEDRIVE) { $env:HOMEDRIVE } elseif ($env:SystemDrive) { $env:SystemDrive } else { "C:" }
+                $userProfilesRoot = Join-Path $systemDrive "Users"
+                if (Test-Path $userProfilesRoot) {
+                  $wingetPackageRoots += Get-ChildItem -Path $userProfilesRoot -Directory -ErrorAction SilentlyContinue |
+                    ForEach-Object { Join-Path $_.FullName "AppData\Local\Microsoft\WinGet\Packages" }
+                }
+
+                foreach ($wingetPackageRoot in $wingetPackageRoots) {
+                  if (-not (Test-Path $wingetPackageRoot)) {
+                    continue
+                  }
+
+                  $terraformPath = Get-ChildItem -Path $wingetPackageRoot -Directory -Filter "Hashicorp.Terraform_*" -ErrorAction SilentlyContinue |
+                    ForEach-Object { Join-Path $_.FullName "terraform.exe" } |
+                    Where-Object { Test-Path $_ } |
+                    Select-Object -First 1
+
+                  if ($terraformPath) {
+                    break
+                  }
+                }
+              }
+            }
+
+            if (-not $terraformPath) {
+              throw "Terraform CLI was not found by the Azure DevOps agent. Add terraform.exe to the machine-level PATH, restart the agent service, or pass terraformExecutable with the full terraform.exe path."
+            }
+
+            Write-Host "Using Terraform CLI: $terraformPath"
+            Write-Host "##vso[task.setvariable variable=TERRAFORM_EXE]$terraformPath"
+          displayName: Resolve Terraform CLI
+
+        - powershell: |
+            $backendEnabled = [System.Convert]::ToBoolean('${{ parameters.terraformBackendEnabled }}')
+
+            if ($backendEnabled) {
+              $requiredBackendValues = @{
+                terraformBackendResourceGroup = '${{ parameters.terraformBackendResourceGroup }}'
+                terraformBackendStorageAccount = '${{ parameters.terraformBackendStorageAccount }}'
+                terraformBackendContainer = '${{ parameters.terraformBackendContainer }}'
+                terraformBackendKey = '${{ parameters.terraformBackendKey }}'
+                TFSTATE_ACCESS_KEY = $env:TFSTATE_ACCESS_KEY
+              }
+
+              foreach ($backendValue in $requiredBackendValues.GetEnumerator()) {
+                if ([string]::IsNullOrWhiteSpace($backendValue.Value)) {
+                  throw "Terraform backend value '$($backendValue.Key)' is required."
+                }
+
+                if ($backendValue.Value.StartsWith('$(')) {
+                  throw "Terraform backend value '$($backendValue.Key)' was not resolved."
+                }
+              }
+
+              & "$(TERRAFORM_EXE)" -chdir="${{ parameters.terraformWorkingDirectory }}" init `
+                -backend-config="resource_group_name=${{ parameters.terraformBackendResourceGroup }}" `
+                -backend-config="storage_account_name=${{ parameters.terraformBackendStorageAccount }}" `
+                -backend-config="container_name=${{ parameters.terraformBackendContainer }}" `
+                -backend-config="key=${{ parameters.terraformBackendKey }}"
+            }
+            else {
+              & "$(TERRAFORM_EXE)" -chdir="${{ parameters.terraformWorkingDirectory }}" init
+            }
+          displayName: Terraform init
+          env:
+            ARM_ACCESS_KEY: $(${{ parameters.secretPrefix }}-tfstate-access-key)
+            TFSTATE_ACCESS_KEY: $(${{ parameters.secretPrefix }}-tfstate-access-key)
+
+        - powershell: |
+            $requiredSecrets = @{
+              API_KEY = $env:API_KEY
+              JWT_SECRET = $env:JWT_SECRET
+              REGISTRY_USERNAME = $env:REGISTRY_USERNAME
+              REGISTRY_PASSWORD = $env:REGISTRY_PASSWORD
+            }
+
+            foreach ($secret in $requiredSecrets.GetEnumerator()) {
+              if ([string]::IsNullOrWhiteSpace($secret.Value)) {
+                throw "Required secret '$($secret.Key)' is empty or was not loaded from Key Vault."
+              }
+
+              if ($secret.Value.StartsWith('$(')) {
+                throw "Required secret '$($secret.Key)' was not resolved. Check the Azure Key Vault secret names for prefix '${{ parameters.secretPrefix }}'."
+              }
+            }
+
+            & "$(TERRAFORM_EXE)" -chdir="${{ parameters.terraformWorkingDirectory }}" plan `
+              -var "kube_config_path=$(KUBE_CONFIG_PATH)" `
+              -var "environment=${{ parameters.environmentName }}" `
+              -var "namespace=${{ parameters.namespace }}" `
+              -var "image=${{ parameters.image }}" `
+              -var "container_registry_server=${{ parameters.containerRegistryServer }}" `
+              -var "container_registry_username=$env:REGISTRY_USERNAME" `
+              -var "container_registry_password=$env:REGISTRY_PASSWORD" `
+              -var "host_name=${{ parameters.hostName }}" `
+              -var "api_key=$env:API_KEY" `
+              -var "jwt_secret=$env:JWT_SECRET" `
+              -var "replicas=${{ parameters.replicas }}" `
+              -var "min_replicas=${{ parameters.minReplicas }}" `
+              -var "max_replicas=${{ parameters.maxReplicas }}" `
+              -out "$(Agent.TempDirectory)/tfplan-${{ parameters.environmentName }}"
+          displayName: Terraform plan
+          env:
+            ARM_ACCESS_KEY: $(${{ parameters.secretPrefix }}-tfstate-access-key)
+            API_KEY: $(${{ parameters.secretPrefix }}-api-key)
+            JWT_SECRET: $(${{ parameters.secretPrefix }}-jwt-secret)
+            REGISTRY_USERNAME: $(${{ parameters.secretPrefix }}-acr-username)
+            REGISTRY_PASSWORD: $(${{ parameters.secretPrefix }}-acr-password)
+
+        - powershell: '& "$(TERRAFORM_EXE)" -chdir="${{ parameters.terraformWorkingDirectory }}" apply -auto-approve "$(Agent.TempDirectory)/tfplan-${{ parameters.environmentName }}"'
+          displayName: Terraform apply
+          env:
+            ARM_ACCESS_KEY: $(${{ parameters.secretPrefix }}-tfstate-access-key)

@@ -1,0 +1,91 @@
+parameters:
+  solution: ''
+  buildConfiguration: 'Release'
+  dotnetVersion: '10.0.x'
+  poolName: ''
+  testProject: ''
+  installDotnetSdk: true
+  sonarEnabled: false
+  sonarServiceConnection: ''
+  sonarOrganization: ''
+  sonarProjectKey: ''
+  sonarProjectName: ''
+
+jobs:
+- job: dotnet_ci
+  displayName: Build, test, coverage, and static analysis
+  pool:
+    name: ${{ parameters.poolName }}
+  steps:
+  - checkout: self
+    fetchDepth: 0
+    displayName: Checkout source
+
+  - ${{ if eq(parameters.installDotnetSdk, true) }}:
+    - task: UseDotNet@2
+      displayName: Use .NET SDK ${{ parameters.dotnetVersion }}
+      inputs:
+        packageType: sdk
+        version: ${{ parameters.dotnetVersion }}
+
+  - ${{ if eq(parameters.installDotnetSdk, false) }}:
+    - script: dotnet --info
+      displayName: Use preinstalled .NET SDK
+
+  - ${{ if eq(parameters.sonarEnabled, true) }}:
+    - task: SonarCloudPrepare@4
+      displayName: Prepare SonarCloud analysis
+      inputs:
+        SonarCloud: ${{ parameters.sonarServiceConnection }}
+        organization: ${{ parameters.sonarOrganization }}
+        scannerMode: dotnet
+        configMode: manual
+        projectKey: ${{ parameters.sonarProjectKey }}
+        projectName: ${{ parameters.sonarProjectName }}
+        extraProperties: |
+          sonar.cs.opencover.reportsPaths=$(Agent.TempDirectory)/test-results/**/coverage.opencover.xml
+          sonar.cs.vstest.reportsPaths=$(Agent.TempDirectory)/test-results/**/*.trx
+
+  - task: DotNetCoreCLI@2
+    displayName: Restore dependencies
+    inputs:
+      command: restore
+      projects: ${{ parameters.solution }}
+
+  - task: DotNetCoreCLI@2
+    displayName: Build
+    inputs:
+      command: build
+      projects: ${{ parameters.solution }}
+      arguments: '--configuration ${{ parameters.buildConfiguration }} --no-restore'
+
+  - powershell: |
+      dotnet test "${{ parameters.testProject }}" `
+        --configuration "${{ parameters.buildConfiguration }}" `
+        --no-restore `
+        --logger "trx" `
+        --results-directory "$(Agent.TempDirectory)/test-results" `
+        /p:CollectCoverage=true `
+        /p:CoverletOutputFormat=opencover `
+        /p:CoverletOutput="$(Agent.TempDirectory)/test-results/coverage/"
+    displayName: Test with coverage
+
+  - task: PublishCodeCoverageResults@2
+    displayName: Publish code coverage
+    condition: succeededOrFailed()
+    inputs:
+      summaryFileLocation: '$(Agent.TempDirectory)/test-results/**/coverage.opencover.xml'
+      pathToSources: '$(Build.SourcesDirectory)'
+
+  - script: dotnet format ${{ parameters.solution }} --verify-no-changes --no-restore
+    displayName: Static code analysis - dotnet format
+
+  - ${{ if eq(parameters.sonarEnabled, true) }}:
+    - task: SonarCloudAnalyze@4
+      displayName: Run SonarCloud analysis
+
+    - task: SonarCloudPublish@4
+      displayName: Publish SonarCloud quality gate
+      condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/master'))
+      inputs:
+        pollingTimeoutSec: '300'

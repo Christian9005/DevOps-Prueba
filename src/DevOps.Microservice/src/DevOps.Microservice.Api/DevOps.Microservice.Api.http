@@ -1,0 +1,25 @@
+@host = http://localhost:8080
+@apiKey = paste-api-key-here
+@jwt = paste-generated-jwt-here
+
+### Health Check
+GET {{host}}/healthz
+
+### DevOps endpoint
+POST {{host}}/DevOps
+X-Parse-REST-API-Key: {{apiKey}}
+X-JWT-KWY: {{jwt}}
+Content-Type: application/json
+
+{
+  "message": "This is a test",
+  "to": "Juan Perez",
+  "from": "Rita Asturia",
+  "timeToLifeSec": 45
+}
+
+### Unsupported method returns ERROR
+GET {{host}}/DevOps
+
+### HEAD returns headers only by HTTP specification
+HEAD {{host}}/DevOps

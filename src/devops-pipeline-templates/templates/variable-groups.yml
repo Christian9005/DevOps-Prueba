@@ -1,0 +1,9 @@
+parameters:
+  sharedGroup: ''
+  environmentGroup: ''
+
+variables:
+- ${{ if ne(parameters.sharedGroup, '') }}:
+  - group: ${{ parameters.sharedGroup }}
+- ${{ if ne(parameters.environmentGroup, '') }}:
+  - group: ${{ parameters.environmentGroup }}
